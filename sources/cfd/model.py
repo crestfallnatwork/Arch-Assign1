@@ -2,78 +2,79 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import nnls
 
-def bootstrap_nnls(X, y, n_bootstrap=2000, alpha=0.05, random_state=None):
-    rng = np.random.default_rng(random_state)
+def bootstrap_nnls(X, y, n_bootstrap=1000, alpha=0.05):
     n_samples = len(y)
-    coefs_bootstrap = np.empty((n_bootstrap, X.shape[1]))
+    coefs_bootstrap = []
+
+    for _ in range(n_bootstrap):
+        sample_indices = np.random.choice(n_samples, n_samples, replace=True)
+        X_sample = X[sample_indices]
+        y_sample = y[sample_indices]
+        
+        coefs_sample, _ = nnls(X_sample, y_sample)
+        coefs_bootstrap.append(coefs_sample)
     
-    for i in range(n_bootstrap):
-        indices = rng.choice(n_samples, size=n_samples, replace=True)
-        X_boot = X[indices]
-        y_boot = y[indices]
-        coefs_b, _ = nnls(X_boot, y_boot)
-        coefs_bootstrap[i] = coefs_b
+    coefs_bootstrap = np.array(coefs_bootstrap)
+    lower = np.percentile(coefs_bootstrap, 100 * alpha / 2, axis=0)
+    upper = np.percentile(coefs_bootstrap, 100 * (1 - alpha / 2), axis=0)
     
-    lower_bounds = np.percentile(coefs_bootstrap, 100 * (alpha / 2), axis=0)
-    upper_bounds = np.percentile(coefs_bootstrap, 100 * (1 - alpha / 2), axis=0)
+    p_values = np.mean(coefs_bootstrap <= 0, axis=0)
     
-    p_values = []
-    for j in range(X.shape[1]):
-        coef_dist = coefs_bootstrap[:, j]
-        prop_less_equal_0 = np.mean(coef_dist <= 0)
-        prop_greater_equal_0 = np.mean(coef_dist >= 0)
-        p_val = 2 * min(prop_less_equal_0, prop_greater_equal_0)
-        p_values.append(min(p_val, 1.0))
-    
-    return lower_bounds, upper_bounds, np.array(p_values)
+    return lower, upper, p_values
 
-# Load data
-df = pd.read_csv('data.csv')
+def print_model(df, n_bootstrap=1000, alpha=0.05):
+    X = df.div(df['ins'], axis=0)
+    y = X['cycles'].values
+    X = X.drop(columns=['cycles','ins']).values
+    # intercept = np.ones((X.shape[0], 1))
+    # X = np.hstack([intercept, X])
 
-# Prepare feature matrix and target vector
-X = df.drop(columns=['cycles']).values
-y = df['cycles'].values
+    coefs, _ = nnls(X, y)
+    y_pred = X.dot(coefs)
 
-# Fit NNLS model
-coefs, _ = nnls(X, y)
+    ss_res = np.sum((y - y_pred) ** 2)
+    ss_tot = np.sum((y - np.mean(y)) ** 2)
+    r_squared = 1 - ss_res / ss_tot
+    rmse = np.sqrt(np.mean((y - y_pred) ** 2))
 
-# Predictions
-y_pred = X.dot(coefs)
+    n = len(y)
+    p = X.shape[1]
+    adj_r_squared = 1 - (1 - r_squared) * (n - 1) / (n - p - 1)
 
-# Calculate metrics
-ss_res = np.sum((y - y_pred) ** 2)
-ss_tot = np.sum((y - np.mean(y)) ** 2)
-r_squared = 1 - ss_res / ss_tot
+    residuals = y - y_pred
+    explained_variance = np.sum((y_pred - np.mean(y)) ** 2)
+    unexplained_variance = np.sum(residuals ** 2)
+    f_stat = (explained_variance / unexplained_variance) * (n - p - 1) / p
 
-rmse = np.sqrt(np.mean((y - y_pred) ** 2))
+    lower_ci, upper_ci, p_values_boot = bootstrap_nnls(X, y, n_bootstrap, alpha)
 
-n = len(y)
-p = X.shape[1]
-adj_r_squared = 1 - (1 - r_squared) * (n - 1) / (n - p - 1)
+    column_names = df.drop(columns=['cycles','ins']).columns
 
-residuals = y - y_pred
+    print("Model Summary:")
+    print("----------------------------------------------------")
+    print("\nCoefficients:")
+    for coef, col_name, low, up in zip(coefs, column_names, lower_ci, upper_ci):
+        print(f"{col_name}: {coef:.4f} (CI: {low:.4f} to {up:.4f})")
+    print(f"\nR-squared: {r_squared:.4f}")
+    print(f"Adjusted R-squared: {adj_r_squared:.4f}")
+    print(f"RMSE: {rmse:.4f}")
+    print(f"Residuals (first 5): {residuals[:5]}")
+    print(f"F-statistic: {f_stat:.4f}")
+    print("\nBootstrap p-values (one-sided):")
+    for p_val, col_name in zip(p_values_boot, column_names):
+        print(f"P-value for {col_name}: {p_val:.4e}")
 
-explained_variance = np.sum((y_pred - np.mean(y)) ** 2)
-unexplained_variance = ss_res
-f_stat = (explained_variance / p) / (unexplained_variance / (n - p - 1))
+# Usage:
+df = pd.read_csv('data/data.csv')
+# df1 = pd.read_csv('phase1.csv')
+# df2 = pd.read_csv('phase2.csv')
+# df3 = pd.read_csv('phase3.csv')
 
-# Bootstrap confidence intervals and empirical p-values
-lower_ci, upper_ci, p_values = bootstrap_nnls(X, y, n_bootstrap=2000, alpha=0.05, random_state=42)
-
-# Get feature names
-column_names = df.drop(columns=['cycles']).columns
-
-# Print model summary
-print("Model Summary:")
-print("----------------------------------------------------")
-
-print("\nCoefficients with 95% Bootstrap CI and Empirical p-values:")
-print(f"{'Feature':<20} {'Coef':>10} {'Lower CI':>12} {'Upper CI':>12} {'p-value':>10}")
-for name, coef, low, up, p in zip(column_names, coefs, lower_ci, upper_ci, p_values):
-    print(f"{name:<20} {coef:10.4f} {low:12.4f} {up:12.4f} {p:10.4f}")
-
-print(f"\nR-squared: {r_squared:.4f}")
-print(f"Adjusted R-squared: {adj_r_squared:.4f}")
-print(f"RMSE: {rmse:.4f}")
-print(f"Residuals (first 5): {residuals[:5]}")
-print(f"F-statistic: {f_stat:.4f}")
+print_model(df)
+print('\n\n')
+# print_model(df1)
+# print('\n\n')
+# print_model(df2)
+# print('\n\n')
+# print_model(df3)
+# print('\n\n')
